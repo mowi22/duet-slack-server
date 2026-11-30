@@ -25,6 +25,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { z } from "zod";
 import { makeChannelTools, toSlackTs } from "./channels.js";
 import { startListener, listenerState } from "./listener.js";
+import { makeThreadTracker, threadsFile } from "./threads.js";
 
 const CHANNEL = "D0CL9HPSCHM"; // Montique <> Duet DM. Hard-coded on purpose.
 const SLACK_API = "https://slack.com/api";
@@ -91,9 +92,11 @@ const asText = (obj) => ({ content: [{ type: "text", text: JSON.stringify(obj, n
 // ---------- MCP server ----------
 
 const channels = makeChannelTools(slack);
+// Threads Duet takes part in; the listener relays every later message in them.
+const threads = makeThreadTracker({ file: threadsFile() });
 
 function buildServer() {
-  const server = new McpServer({ name: "duet-slack", version: "1.4.0" });
+  const server = new McpServer({ name: "duet-slack", version: "1.5.0" });
 
   server.registerTool(
     "read_dm",
@@ -208,7 +211,11 @@ function buildServer() {
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    async (args) => asText(await channels.postThreadReply(args))
+    async (args) => {
+      const result = await channels.postThreadReply(args);
+      if (result?.ok) threads.follow(result.channel, result.thread_ts);
+      return asText(result);
+    }
   );
 
   return server;
@@ -227,7 +234,7 @@ const app = express();
 app.disable("x-powered-by");
 app.use(express.json({ limit: "256kb" }));
 
-app.get("/healthz", (_req, res) => res.json({ ok: true, listener: listenerState.status }));
+app.get("/healthz", (_req, res) => res.json({ ok: true, listener: listenerState.status, followed_threads: threads.size }));
 
 // Secret in the path (what Claude custom connectors can carry), or as a Bearer header.
 function auth(req, res, next) {
@@ -270,5 +277,5 @@ process.on("unhandledRejection", (err) => console.error("Unhandled rejection:", 
 
 app.listen(PORT, () => {
   console.log(`duet-slack MCP listening on :${PORT}`);
-  startListener();
+  startListener(process.env, console, { slack, threads });
 });

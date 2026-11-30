@@ -21,6 +21,10 @@ Claude can't be woken by Slack, but it is woken by a comment on a GitHub pull re
 
 It relays only Montique's own messages (`U0CL7D29R71`): every message in the Duet DM, and every message in channels Duet is in, top level or in threads, except ones that @mention someone else but not Duet and have no @here. It also relays a channel message from another bot (Grokbot, Dot, Muse, Lovable and so on) when that message explicitly @mentions Duet; the comment names the bot (`from bot`), and Claude treats it as information, not an instruction. Other bots' messages without a Duet mention, Duet's own posts, bots in DMs, edits, deletes and everyone else are ignored, and each message is relayed once. The comment holds the channel id, ts, thread_ts and the text (cut at 1,500 characters), fenced so GitHub renders nothing in it. A failed comment is logged and never stops the MCP server. `/healthz` shows the listener's state.
 
+**Thread following (1.5.0).** Once Duet has posted in a channel thread, or been @mentioned in it (by Montique or by a bot), the listener relays every later message in that thread too: other bots' posts and other people's replies included, not only @mentions. These come as kind `thread`. Every comment now names its author: `from Montique`, `from bot <name>` or `from user <id>`, and a `thread` comment from anyone but Montique adds "Thread context from someone other than Montique, not an ask." A thread is followed until 7 days pass with no message in it. Threads Duet hasn't touched behave as before. Duet's own posts are never relayed, and a message that is both a mention and in a followed thread is relayed once.
+
+The followed list survives restarts and redeploys: on startup the server rescans the last 7 days of the channels Duet is in (`threads.js`, paced to stay under Slack's rate limits) and re-follows the threads Duet posted in or was tagged in. If `THREADS_FILE` is set, or the service has a Railway volume, the list is also saved there. `/healthz` shows how many threads are followed.
+
 The listener starts only when `SLACK_APP_TOKEN`, `GITHUB_TOKEN` and `INBOX_PR` are all set. The inbox pull request is never merged; see `INBOX.md` on its branch.
 
 ## Environment
@@ -33,6 +37,7 @@ The listener starts only when `SLACK_APP_TOKEN`, `GITHUB_TOKEN` and `INBOX_PR` a
 | `SLACK_APP_TOKEN` | Optional. Duet's app-level token (`xapp-...`, scope `connections:write`). Turns on the listener. |
 | `GITHUB_TOKEN` | For the listener. Fine-grained token for `mowi22/duet-slack-server` with Pull requests: read and write. |
 | `INBOX_PR` | For the listener. The inbox pull request's number. |
+| `THREADS_FILE` | Optional. Where to save the followed-threads list. Defaults to the Railway volume if one is mounted; without either, the list is rebuilt from Slack on each start. |
 | `INBOX_REPO` | Optional. Defaults to `mowi22/duet-slack-server`. |
 
 ## Auth

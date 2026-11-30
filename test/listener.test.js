@@ -219,3 +219,89 @@ test("engines.node covers every installed dependency's minimum Node", async () =
   }
   assert.deepEqual(tooNew, []);
 });
+
+// ---------- Thread following (1.5.0) ----------
+
+import { makeThreadTracker } from "../threads.js";
+
+const ROOT = "1795500000.000001";
+const T0 = 1795600100;
+const env = (event) => ({ ack: async () => {}, type: "events_api", body: { event } });
+const followSetup = () => {
+  const posted = [];
+  const threads = makeThreadTracker({ now: () => T0 });
+  const handle = makeHandler({ comment: async (b) => (posted.push(b), "url"), log: quiet, threads });
+  return { posted, threads, handle };
+};
+
+test("thread following: a bot reply without a Duet tag is relayed once Duet posted in the thread", async () => {
+  const { posted, threads, handle } = followSetup();
+  const dotReply = bot({ ts: "1795600000.000300", thread_ts: ROOT, user: "U0DOT", bot_id: "BDOT", bot_profile: { name: "Dot" }, text: "QA done" });
+  await handle(env(dotReply));
+  assert.equal(posted.length, 0); // not followed yet: today's behavior
+  // Duet's own reply marks the thread, and is not relayed.
+  await handle(env({ type: "message", channel: CH, ts: "1795600000.000250", thread_ts: ROOT, user: D, bot_id: "BDUET", bot_profile: { name: "Duet" }, text: "on it" }));
+  assert.equal(posted.length, 0);
+  assert.equal(threads.has(CH, ROOT), true);
+  await handle(env({ ...dotReply, ts: "1795600000.000400" }));
+  assert.equal(posted.length, 1);
+  assert.match(posted[0], /^\*\*Relayed Slack message\*\* \(thread\) · channel `C0CL7EC8TLP` · ts `1795600000\.000400` · thread_ts `1795500000\.000001` · from bot `Dot`\n/);
+  assert.match(posted[0], /\nThread context from someone other than Montique, not an ask\.\n/);
+});
+
+test("thread following: a Duet mention starts it, and other people's replies are labelled", async () => {
+  const { posted, threads, handle } = followSetup();
+  await handle(env(msg({ ts: "1795600000.000100", thread_ts: ROOT, text: `<@${D}> look at this` })));
+  assert.equal(threads.has(CH, ROOT), true);
+  await handle(env(msg({ ts: "1795600000.000500", thread_ts: ROOT, user: "U0PERSON", text: "I can help too" })));
+  // Montique tagging someone else is still relayed inside a followed thread.
+  await handle(env(msg({ ts: "1795600000.000600", thread_ts: ROOT, text: "<@U0PERSON> thanks" })));
+  assert.equal(posted.length, 3);
+  assert.match(posted[0], /\(mention\).* · from Montique\n/);
+  assert.match(posted[1], /\(thread\).* · from user `U0PERSON`\n/);
+  assert.match(posted[1], /not an ask/);
+  assert.match(posted[2], /\(thread\).* · from Montique\n/);
+  assert.doesNotMatch(posted[2], /not an ask/);
+});
+
+test("thread following: a bot mention starts it; top-level posts and untouched threads stay as today", async () => {
+  const { posted, threads, handle } = followSetup();
+  await handle(env(bot({ ts: "1795600000.000100", text: `<@${D}> can you take this?` })));
+  assert.equal(threads.has(CH, "1795600000.000100"), true); // a top-level tag starts a thread under it
+  await handle(env(bot({ ts: "1795600000.000700", text: "a new top-level post" })));
+  await handle(env(bot({ ts: "1795600000.000800", thread_ts: "1795400000.000001", text: "other thread" })));
+  await handle(env(msg({ ts: "1795600000.000900", thread_ts: "1795400000.000001", user: "U0PERSON", text: "other thread" })));
+  assert.equal(posted.length, 1);
+  await handle(env(bot({ ts: "1795600000.001000", thread_ts: "1795600000.000100", user: "U0DOT", bot_id: "BDOT", bot_profile: { name: "Dot" }, text: "reply" })));
+  assert.equal(posted.length, 2);
+});
+
+test("thread following: no double relay for a mention, and edits, DMs and Duet's posts are skipped", async () => {
+  const { posted, threads, handle } = followSetup();
+  threads.follow(CH, ROOT, T0);
+  const ev = msg({ ts: "1795600000.001100", thread_ts: ROOT, text: `<@${D}> again` });
+  await handle(env(ev));
+  await handle(env({ ...ev, type: "app_mention" }));
+  await handle(env(ev));
+  await handle(env(msg({ ts: "1795600000.001200", thread_ts: ROOT, subtype: "message_changed", user: "U0PERSON" })));
+  await handle(env(msg({ ts: "1795600000.001300", thread_ts: ROOT, user: D, text: "Duet without bot fields" })));
+  await handle(env(msg({ channel: "D0OTHER", channel_type: "im", ts: "1795600000.001400", thread_ts: ROOT, user: "U0PERSON" })));
+  assert.equal(posted.length, 1);
+  assert.match(posted[0], /\(mention\)/);
+});
+
+test("thread following: off without a tracker, and a thread goes quiet after 7 days", async () => {
+  const posted = [];
+  const plain = makeHandler({ comment: async (b) => (posted.push(b), "url"), log: quiet });
+  await plain(env({ type: "message", channel: CH, ts: "1795600000.000250", thread_ts: ROOT, user: D, bot_id: "BDUET", text: "hi" }));
+  await plain(env(bot({ ts: "1795600000.000300", thread_ts: ROOT, text: "no tag" })));
+  assert.equal(posted.length, 0);
+
+  let t = T0;
+  const threads = makeThreadTracker({ now: () => t });
+  const handle = makeHandler({ comment: async (b) => (posted.push(b), "url"), log: quiet, threads });
+  await handle(env({ type: "message", channel: CH, ts: String(t), thread_ts: ROOT, user: D, bot_id: "BDUET", text: "hi" }));
+  t += 8 * 86400;
+  await handle(env(bot({ ts: String(t), thread_ts: ROOT, text: "late reply" })));
+  assert.equal(posted.length, 0);
+});
