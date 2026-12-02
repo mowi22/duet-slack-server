@@ -60,10 +60,11 @@ test("jiraKey and titles: key first, then channel and a plain excerpt", () => {
   assert.equal(jiraKey("XRS-12"), "");
   assert.equal(
     issueTitle({ rootText: "*RS-189* checkout fallback <@U0CLQPCQBCJ> please <https://x.test|look>", channelName: "shopify", channel: CH }),
-    "RS-189 · #shopify · RS-189 checkout fallback please look"
+    "RS-189 · #shopify · checkout fallback please look"
   );
   assert.equal(issueTitle({ rootText: "Weekly coffee restock\nline two", channelName: "coffee", channel: "C1" }), "#coffee · Weekly coffee restock line two");
   assert.equal(issueTitle({ rootText: "", channel: "C1" }), "#C1 · thread C1");
+  assert.equal(issueTitle({ rootText: "*RS-198 · AMS stock mismatches*", channelName: "vinyl-sync" }), "RS-198 · #vinyl-sync · AMS stock mismatches");
   assert.equal(Array.from(plainExcerpt("a".repeat(200))).length, 70);
   assert.match(issueBody({ channel: CH, threadTs: ROOT, channelName: "shopify" }), /^<!-- slack-thread:C0CMQ5LKYVC:1796222252\.807169 -->\n/);
 });
@@ -75,7 +76,7 @@ test("router: a thread gets one issue, even for replies arriving together", asyn
   const [a, b] = await Promise.all([router.route(reply("1796222300.1"), "one"), router.route(reply("1796222300.2"), "two")]);
   const c = await router.route(reply("1796222300.3"), "three");
   assert.equal(g.issues.length, 1);
-  assert.equal(g.issues[0].title, "RS-189 · #shopify · RS-189 checkout sold-out fallback");
+  assert.equal(g.issues[0].title, "RS-189 · #shopify · checkout sold-out fallback");
   assert.deepEqual(g.issues[0].labels, ["shopify", "slack-thread"]);
   assert.ok(g.issues[0].body.includes(issueMarker(CH, ROOT)));
   assert.deepEqual([a.issue, b.issue, c.issue], [100, 100, 100]);
@@ -92,7 +93,7 @@ test("router: DMs and top-level messages without a followed thread stay on the i
   threads.follow(CH, "1796222300.7", T0);
   const r = await router.route({ channel: CH, ts: "1796222300.7", text: "RS-200 new ticket" }, "root");
   assert.equal(r.issue, 100);
-  assert.equal(g.issues[0].title, "RS-200 · #shopify · RS-200 new ticket");
+  assert.equal(g.issues[0].title, "RS-200 · #shopify · new ticket");
 });
 
 test("router: rebuilds the map from issue markers on restart, skipping pull requests", async () => {

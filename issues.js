@@ -43,7 +43,8 @@ export function plainExcerpt(text, max = 70) {
 export function issueTitle({ rootText, channelName, channel }) {
   const key = jiraKey(rootText);
   const where = `#${String(channelName || channel || "slack").replace(/[^\w.-]/g, "")}`;
-  const excerpt = plainExcerpt(rootText);
+  // Don't repeat the key in the excerpt.
+  const excerpt = plainExcerpt(key ? String(rootText || "").replace(key, " ") : rootText).replace(/^[\s·:|\-–—.,]+/, "");
   const head = key ? `${key} · ${where}` : where;
   return (excerpt ? `${head} · ${excerpt}` : `${head} · thread ${channel}`).slice(0, 200);
 }
