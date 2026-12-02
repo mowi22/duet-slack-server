@@ -19,10 +19,18 @@
 // Duet's own posts, edits, deletes, bots in DMs, and messages outside followed
 // threads from bots without a Duet mention or from other people are never relayed.
 // Each relay names who wrote it: Montique, a bot (by name) or another person.
+// - a top-level channel message, from anyone, that @mentions Duet or names a
+//   Jira key (RS-189): its thread is followed from that first message.
 // Each Slack message is relayed once (deduped by channel + ts).
+//
+// Where it goes (see issues.js): a message in a channel thread goes on that
+// thread's own GitHub issue, with a one-line pointer on the inbox PR; DMs and
+// top-level messages with no thread go on the inbox PR. If issues can't be
+// used, everything goes on the inbox PR as before.
 
 import { OWNER, DUET_USER_FALLBACK, messageKind } from "./channels.js";
 import { makeThreadTracker, threadsFile, rebuildFromSlack } from "./threads.js";
+import { makeGitHub, makeIssueRouter, issuesState, JIRA_KEY_RE } from "./issues.js";
 
 export const DUET_DM = "D0CL9HPSCHM";
 const RELAY_SUBTYPES = new Set([undefined, "file_share", "thread_broadcast"]);
@@ -170,7 +178,21 @@ const FOLLOW_KINDS = new Set(["mention", "bot-mention"]);
 
 // Handles one Socket Mode envelope. Always acks first.
 // threads: a tracker from threads.js; without one, thread following is off.
-export function makeHandler({ comment, dedupe = makeDeduper(), log = console, filter = {}, threads }) {
+// One line on the inbox PR that points to the issue holding the relay.
+export function formatPointer(body, issue) {
+  const header = String(body).split("\n", 1)[0];
+  return `${header} · issue #${issue}\n\nThis Slack message is on issue #${issue} with the rest of its thread.`;
+}
+
+export function makeHandler({
+  comment,
+  dedupe = makeDeduper(),
+  log = console,
+  filter = {},
+  threads,
+  router,
+  pointers = true,
+}) {
   const duet = filter.duet || DUET_USER_FALLBACK;
   const dm = filter.dm || DUET_DM;
   return async function handle({ ack, type, body }) {
@@ -193,6 +215,18 @@ export function makeHandler({ comment, dedupe = makeDeduper(), log = console, fi
     let kind = classify(event, filter);
     if (threads && inChannel && BOT_SUBTYPES.has(event.subtype)) {
       if (kind && FOLLOW_KINDS.has(kind)) threads.follow(event.channel, rootOf(event), Number(event.ts));
+      // A new top-level message, from anyone, that tags Duet or names a Jira key:
+      // follow its thread from this first message.
+      const topLevel = !event.thread_ts || event.thread_ts === event.ts;
+      const text = event.text || "";
+      if (
+        topLevel &&
+        (new RegExp(`<@${duet}(\\|[^>]*)?>`).test(text) || JIRA_KEY_RE.test(text)) &&
+        threads.follow(event.channel, event.ts, Number(event.ts)) &&
+        !kind &&
+        event.type === "message"
+      )
+        kind = "thread";
       // Any message in a followed thread keeps it alive, and is relayed as context.
       const followed = event.thread_ts && threads.touch(event.channel, event.thread_ts, Number(event.ts));
       if (!kind && followed && event.type === "message") kind = "thread";
@@ -201,8 +235,21 @@ export function makeHandler({ comment, dedupe = makeDeduper(), log = console, fi
     const key = `${event.channel}:${event.ts}`;
     if (dedupe.has(key)) return null; // app_mention and message both fire for one mention; retries too
     dedupe.add(key);
+    const relay = formatComment(event, kind, { owner: filter.owner || OWNER });
     try {
-      const url = await comment(formatComment(event, kind, { owner: filter.owner || OWNER }));
+      const routed = router ? await router.route(event, relay) : null;
+      if (routed) {
+        log.log(`Relayed Slack ${kind} ${key} to issue #${routed.issue}`);
+        if (pointers) {
+          try {
+            await comment(formatPointer(relay, routed.issue));
+          } catch (err) {
+            log.error(`Pointer for ${key} on the inbox PR failed:`, err.message); // the relay itself is safe
+          }
+        }
+        return routed.url;
+      }
+      const url = await comment(relay);
       log.log(`Relayed Slack ${kind} ${key} to the inbox PR`);
       return url;
     } catch (err) {
@@ -245,7 +292,19 @@ export async function startListener(env = process.env, log = console, { slack, t
     if (loaded) log.log(`Loaded ${loaded} followed Duet threads from disk`);
     if (slack) rebuildFromSlack({ slack, tracker, log }); // background, never throws
     listenerState.threads = tracker;
-    const handle = makeHandler({ comment: makeInbox({ token: ghToken, repo, pr }), log, threads: tracker });
+    let router;
+    if (env.INBOX_ISSUES !== "off") {
+      router = makeIssueRouter({ gh: makeGitHub({ token: ghToken, repo }), slack, threads: tracker, log });
+      router.rebuild(); // background, never throws
+      listenerState.issues = issuesState;
+    }
+    const handle = makeHandler({
+      comment: makeInbox({ token: ghToken, repo, pr }),
+      log,
+      threads: tracker,
+      router,
+      pointers: env.INBOX_PR_POINTERS !== "off",
+    });
     client.on("slack_event", (args) => {
       handle(args).catch((err) => log.error("Slack event handler failed:", err.message));
     });

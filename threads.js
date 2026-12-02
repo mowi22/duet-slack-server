@@ -13,6 +13,7 @@
 
 import { readFileSync, writeFileSync, mkdirSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { JIRA_KEY_RE } from "./issues.js";
 
 const DAY = 86400;
 
@@ -121,7 +122,8 @@ export function threadsFile(env = process.env) {
   return undefined;
 }
 
-// Re-marks the threads Duet posted in or was @mentioned in during the last
+// Re-marks the threads Duet posted in or was @mentioned in, and the threads whose
+// root names a Jira key, during the last
 // ttlDays, from Slack's own history. Paced so it stays under Slack's rate limits.
 // Never throws; returns how many threads it found.
 export async function rebuildFromSlack({
@@ -177,8 +179,9 @@ export async function rebuildFromSlack({
         const toOpen = [];
         for (const m of top) {
           const last = Number(m.latest_reply || m.ts);
-          // A top-level message by Duet or tagging Duet starts a thread under it.
-          if (isDuet(m) || mentionRe.test(m.text || "")) {
+          // A top-level message by Duet, tagging Duet or naming a Jira key (RS-189)
+          // starts a thread under it.
+          if (isDuet(m) || mentionRe.test(m.text || "") || JIRA_KEY_RE.test(m.text || "")) {
             mark(channel, m.ts, last);
             continue;
           }

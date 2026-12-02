@@ -25,6 +25,10 @@ It relays only Montique's own messages (`U0CL7D29R71`): every message in the Due
 
 The followed list survives restarts and redeploys: on startup the server rescans the last 7 days of the channels Duet is in (`threads.js`, paced to stay under Slack's rate limits) and re-follows the threads Duet posted in or was tagged in. If `THREADS_FILE` is set, or the service has a Railway volume, the list is also saved there. `/healthz` shows how many threads are followed.
 
+**Auto-follow (1.6.0).** A new top-level message in a channel Duet is in, from anyone, that @mentions Duet or names a Jira key (`RS-189`) is followed from that first message, with the same 7-day window, and the startup rescan re-follows those threads too.
+
+**One issue per thread (1.6.0).** A relayed message that belongs to a channel thread goes on that thread's own GitHub issue instead of the inbox PR (`issues.js`). The issue opens on the thread's first relayed message. Its title starts with the Jira key the root names, else the channel name, then a short excerpt of the root; it is labelled with the channel name and `slack-thread`. A hidden marker in the issue body (`<!-- slack-thread:<channel>:<thread_ts> -->`) lets the server rebuild its thread-to-issue map from GitHub on every start, so later messages keep landing on the same issue. Each relay on an issue is also announced on the inbox PR with a one-line pointer (the same header, plus `issue #N`, no Slack text), because PR activity is what wakes Claude. DMs and top-level messages with no thread still go on the inbox PR in full. If the token can't open or comment on issues, the full relay goes on the inbox PR as before, nothing is lost, `/healthz` says which permission is missing, and issues are tried again every 30 minutes.
+
 The listener starts only when `SLACK_APP_TOKEN`, `GITHUB_TOKEN` and `INBOX_PR` are all set. The inbox pull request is never merged; see `INBOX.md` on its branch.
 
 ## Environment
@@ -35,9 +39,11 @@ The listener starts only when `SLACK_APP_TOKEN`, `GITHUB_TOKEN` and `INBOX_PR` a
 | `MCP_SECRET` | 32+ random characters. The connector URL is `/mcp/<MCP_SECRET>`. The server won't start without it. |
 | `PORT` | Set by Railway |
 | `SLACK_APP_TOKEN` | Optional. Duet's app-level token (`xapp-...`, scope `connections:write`). Turns on the listener. |
-| `GITHUB_TOKEN` | For the listener. Fine-grained token for `mowi22/duet-slack-server` with Pull requests: read and write. |
+| `GITHUB_TOKEN` | For the listener. Fine-grained token for `mowi22/duet-slack-server` with Pull requests: read and write, and Issues: read and write (for one issue per thread; without it every relay stays on the inbox PR). |
 | `INBOX_PR` | For the listener. The inbox pull request's number. |
 | `THREADS_FILE` | Optional. Where to save the followed-threads list. Defaults to the Railway volume if one is mounted; without either, the list is rebuilt from Slack on each start. |
+| `INBOX_ISSUES` | Optional. `off` keeps every relay on the inbox PR. |
+| `INBOX_PR_POINTERS` | Optional. `off` stops the one-line pointers on the inbox PR. |
 | `INBOX_REPO` | Optional. Defaults to `mowi22/duet-slack-server`. |
 
 ## Auth

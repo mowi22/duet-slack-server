@@ -10,7 +10,10 @@
 //   SLACK_APP_TOKEN   optional xapp-... app-level token (connections:write). With GITHUB_TOKEN
 //                     and INBOX_PR it turns on the Slack listener (listener.js), which comments
 //                     on the inbox pull request when Montique messages Duet.
-//   GITHUB_TOKEN      fine-grained token for INBOX_REPO, Pull requests: read and write
+//   GITHUB_TOKEN      fine-grained token for INBOX_REPO, Pull requests: read and write, and
+//                     Issues: read and write (one issue per Slack thread; see issues.js)
+//   INBOX_ISSUES      "off" keeps every relay on the inbox PR
+//   INBOX_PR_POINTERS "off" stops the one-line pointers on the inbox PR
 //   INBOX_REPO        default mowi22/duet-slack-server
 //   INBOX_PR          the inbox pull request's number
 //
@@ -96,7 +99,7 @@ const channels = makeChannelTools(slack);
 const threads = makeThreadTracker({ file: threadsFile() });
 
 function buildServer() {
-  const server = new McpServer({ name: "duet-slack", version: "1.5.0" });
+  const server = new McpServer({ name: "duet-slack", version: "1.6.0" });
 
   server.registerTool(
     "read_dm",
@@ -234,7 +237,12 @@ const app = express();
 app.disable("x-powered-by");
 app.use(express.json({ limit: "256kb" }));
 
-app.get("/healthz", (_req, res) => res.json({ ok: true, listener: listenerState.status, followed_threads: threads.size }));
+app.get("/healthz", (_req, res) => res.json({
+    ok: true,
+    listener: listenerState.status,
+    followed_threads: threads.size,
+    issues: listenerState.issues ? { status: listenerState.issues.status, threads: listenerState.issues.issues } : "off",
+  }));
 
 // Secret in the path (what Claude custom connectors can carry), or as a Bearer header.
 function auth(req, res, next) {
