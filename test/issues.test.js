@@ -65,6 +65,10 @@ test("jiraKey and titles: key first, then channel and a plain excerpt", () => {
   assert.equal(issueTitle({ rootText: "Weekly coffee restock\nline two", channelName: "coffee", channel: "C1" }), "#coffee · Weekly coffee restock line two");
   assert.equal(issueTitle({ rootText: "", channel: "C1" }), "#C1 · thread C1");
   assert.equal(issueTitle({ rootText: "*RS-198 · AMS stock mismatches*", channelName: "vinyl-sync" }), "RS-198 · #vinyl-sync · AMS stock mismatches");
+  assert.equal(
+    issueTitle({ rootText: "*<https://x.atlassian.net/browse/RS-197|RS-197> · AMS tracklists*", channelName: "vinyl" }),
+    "RS-197 · #vinyl · AMS tracklists"
+  );
   assert.equal(Array.from(plainExcerpt("a".repeat(200))).length, 70);
   assert.match(issueBody({ channel: CH, threadTs: ROOT, channelName: "shopify" }), /^<!-- slack-thread:C0CMQ5LKYVC:1796222252\.807169 -->\n/);
 });

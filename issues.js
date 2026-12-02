@@ -44,7 +44,9 @@ export function issueTitle({ rootText, channelName, channel }) {
   const key = jiraKey(rootText);
   const where = `#${String(channelName || channel || "slack").replace(/[^\w.-]/g, "")}`;
   // Don't repeat the key in the excerpt.
-  const excerpt = plainExcerpt(key ? String(rootText || "").replace(key, " ") : rootText).replace(/^[\s·:|\-–—.,]+/, "");
+  // (Strip it after Slack markup is gone: a ticket link has the key in its URL too.)
+  const plain = plainExcerpt(rootText, 1000);
+  const excerpt = plainExcerpt(key ? plain.replace(key, " ").replace(/^[\s·:|\-–—.,]+/, "") : plain);
   const head = key ? `${key} · ${where}` : where;
   return (excerpt ? `${head} · ${excerpt}` : `${head} · thread ${channel}`).slice(0, 200);
 }
