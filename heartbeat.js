@@ -80,9 +80,12 @@ export function makeHeartbeat(env = process.env, { fetchImpl = fetch, log = cons
         method: "POST",
         headers: { "Content-Type": "application/json", "x-ingest-token": token },
         body: JSON.stringify(body),
+        // Never follow a redirect: the token must reach only the configured webhook, and a
+        // redirected 2xx would not mean the Control Room took the heartbeat.
+        redirect: "manual",
         signal: AbortSignal.timeout(timeoutMs),
       });
-      return { ok: res.ok, http_status: res.status };
+      return { ok: res.status >= 200 && res.status < 300, http_status: res.status };
     } catch (err) {
       // Only the error's name goes back; messages from fetch never carry the header, but stay safe.
       return { ok: false, http_status: null, error: err?.name === "TimeoutError" ? "timeout" : "network error" };

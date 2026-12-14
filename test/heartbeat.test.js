@@ -30,6 +30,7 @@ test("sends the spec body with the token header to the Control Room", async () =
   assert.equal(init.method, "POST");
   assert.equal(init.headers["Content-Type"], "application/json");
   assert.equal(init.headers["x-ingest-token"], TOKEN);
+  assert.equal(init.redirect, "manual");
   assert.deepEqual(JSON.parse(init.body), { agent: "Duet", ...good });
 });
 
@@ -57,6 +58,15 @@ test("retries once on a failed POST, then reports the code", async () => {
   assert.equal(r2.attempts, 2);
   assert.equal(r2.http_status, 403);
   assert.equal(g.calls.length, 2);
+});
+
+test("a redirect is a failure, never followed", async () => {
+  const f = fakeFetch([302, 302]);
+  const hb = makeHeartbeat({ AGENT_STATUS_TOKEN: TOKEN }, { fetchImpl: f.fn, log: quiet });
+  const r = await hb.send(good);
+  assert.equal(r.ok, false);
+  assert.equal(r.http_status, 302);
+  assert.ok(f.calls.every((c) => c.init.redirect === "manual"));
 });
 
 test("a network error never throws", async () => {
