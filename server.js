@@ -16,6 +16,10 @@
 //   INBOX_PR_POINTERS "off" stops the one-line pointers on the inbox PR
 //   INBOX_REPO        default mowi22/duet-slack-server
 //   INBOX_PR          the inbox pull request's number
+//   AGENT_STATUS_TOKEN  Control Room ingest token. Turns on report_status and POST /heartbeat,
+//                       which forward Duet's heartbeats to the Control Room (see heartbeat.js).
+//   AGENT_NAME        optional; name sent with each heartbeat, default "Duet"
+//   AGENT_STATUS_URL  optional; default the Control Room's n8n webhook
 //
 // read_dm and post_reply only ever touch one channel: the DM between Montique and Duet.
 // find_mentions, read_thread and post_thread_reply work in channels Duet is a member of,
@@ -29,6 +33,7 @@ import { z } from "zod";
 import { makeChannelTools, toSlackTs } from "./channels.js";
 import { startListener, listenerState } from "./listener.js";
 import { makeThreadTracker, threadsFile } from "./threads.js";
+import { makeHeartbeat, STATUSES, DOMAINS, MAX_TASK } from "./heartbeat.js";
 
 const CHANNEL = "D0CL9HPSCHM"; // Montique <> Duet DM. Hard-coded on purpose.
 const SLACK_API = "https://slack.com/api";
@@ -97,6 +102,8 @@ const asText = (obj) => ({ content: [{ type: "text", text: JSON.stringify(obj, n
 const channels = makeChannelTools(slack);
 // Threads Duet takes part in; the listener relays every later message in them.
 const threads = makeThreadTracker({ file: threadsFile() });
+// Control Room heartbeats; the ingest token stays in this server's env.
+const heartbeat = makeHeartbeat(process.env);
 
 function buildServer() {
   const server = new McpServer({ name: "duet-slack", version: "1.6.0" });
@@ -221,6 +228,27 @@ function buildServer() {
     }
   );
 
+  server.registerTool(
+    "report_status",
+    {
+      title: "Report status to the Control Room",
+      description:
+        `Send a heartbeat for ${heartbeat.agent} to the Reserve Selects Control Room. The server adds the agent name and ` +
+        "the ingest token; you never see the token. Send status 'working' when a task starts and every 15 minutes while " +
+        "it runs, 'idle' when it ends, 'waiting' with needs_you true when blocked on Montique, 'error' when something " +
+        "failed (task says what). Returns http_status from the Control Room. A failed heartbeat must never stop real work.",
+      inputSchema: {
+        status: z.enum(STATUSES),
+        domain: z.enum(DOMAINS).describe("The one area that best fits the current task. lovable_web is the Lovable web app."),
+        task: z.string().min(1).max(MAX_TASK).describe("One short line on what you're doing. No secrets or customer details."),
+        ref: z.string().optional().describe("Jira key like RS-233, or empty."),
+        needs_you: z.boolean().optional().describe("True only if Montique must decide or act."),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    async (args) => asText(await heartbeat.send(args))
+  );
+
   return server;
 }
 
@@ -241,6 +269,7 @@ app.get("/healthz", (_req, res) => res.json({
     ok: true,
     listener: listenerState.status,
     followed_threads: threads.size,
+    control_room: heartbeat.configured() ? "on" : "off",
     issues: listenerState.issues ? { status: listenerState.issues.status, threads: listenerState.issues.issues } : "off",
   }));
 
@@ -277,6 +306,15 @@ for (const path of ["/mcp/:secret", "/mcp"]) {
   app.post(path, auth, handle);
   app.get(path, auth, notAllowed);
   app.delete(path, auth, notAllowed);
+}
+
+// Same heartbeat over plain HTTP, for callers that can send the Bearer header (MCP_SECRET).
+for (const path of ["/heartbeat/:secret", "/heartbeat"]) {
+  app.post(path, auth, async (req, res) => {
+    const result = await heartbeat.send(req.body);
+    const code = result.ok ? 200 : result.input_error ? 400 : result.http_status ? 502 : 503;
+    res.status(code).json(result);
+  });
 }
 
 app.use((_req, res) => res.status(404).json({ error: "not found" }));
