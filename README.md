@@ -15,6 +15,12 @@ Channel tools (`channels.js`), limited to public and private channels Duet is a 
 
 Rules enforced in code: only Montique's own messages (`U0CL7D29R71`) count, plus another bot's message that explicitly @mentions Duet (Montique allowed Duet to answer other agents' tags); other people never count, and bots never without a Duet tag; Duet only replies inside a thread where Montique wrote something not addressed to someone else, or where another bot @mentioned Duet; never at the top level of a channel, never broadcast to the channel, and never with @here, @channel, @everyone or a group ping in its own text.
 
+## Control Room heartbeats (optional)
+
+`report_status(status, domain, task, ref?, needs_you?)` sends Duet's status to the Reserve Selects Control Room (`heartbeat.js`). The server checks the body against the Control Room spec (status `working`/`idle`/`waiting`/`error`, one of the listed domains, a one-line task up to 160 characters, an optional Jira key), adds the agent name, and POSTs it to the n8n webhook with the `x-ingest-token` header taken from `AGENT_STATUS_TOKEN`. It retries once if the POST fails, never throws, and returns the webhook's HTTP status. The token stays on Railway: it is never logged, echoed or returned, and a heartbeat whose text contains it is refused. Without `AGENT_STATUS_TOKEN` nothing is sent and the tool says so. `/healthz` shows `control_room: on` or `off`.
+
+The same thing works over plain HTTP: `POST /heartbeat` with `Authorization: Bearer <MCP_SECRET>` (or `/heartbeat/<MCP_SECRET>`) and the same JSON body. It answers 200 when the Control Room accepted it, 400 for a bad body, 502 when the Control Room refused it, and 503 when it couldn't be reached or the token isn't set.
+
 ## Slack listener (optional)
 
 Claude can't be woken by Slack, but it is woken by a comment on a GitHub pull request it follows. So the server can also run a Slack Socket Mode listener (`listener.js`) that copies Montique's messages for Duet onto an inbox pull request as comments. Claude then sees each one within moments instead of at the next hourly poll, and answers with the tools above.
@@ -45,6 +51,9 @@ The listener starts only when `SLACK_APP_TOKEN`, `GITHUB_TOKEN` and `INBOX_PR` a
 | `INBOX_ISSUES` | Optional. `off` keeps every relay on the inbox PR. |
 | `INBOX_PR_POINTERS` | Optional. `off` stops the one-line pointers on the inbox PR. |
 | `INBOX_REPO` | Optional. Defaults to `mowi22/duet-slack-server`. |
+| `AGENT_STATUS_TOKEN` | Optional. The Control Room ingest token. Turns on `report_status` and `POST /heartbeat`. Never logged or returned. |
+| `AGENT_NAME` | Optional. Name sent with each heartbeat. Defaults to `Duet`. |
+| `AGENT_STATUS_URL` | Optional. Defaults to the Control Room's n8n webhook. |
 
 ## Auth
 
