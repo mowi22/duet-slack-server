@@ -41,7 +41,11 @@ export function validateHeartbeat(input, { agent = DEFAULT_AGENT_NAME } = {}) {
   else if (task.length > MAX_TASK) errors.push(`task must be ${MAX_TASK} characters or fewer`);
   else if (/[\r\n]/.test(task)) errors.push("task must be one line");
 
-  const ref = hb.ref === undefined || hb.ref === null ? "" : String(hb.ref).trim();
+  let ref = "";
+  if (hb.ref !== undefined && hb.ref !== null) {
+    if (typeof hb.ref !== "string") errors.push("ref must be a string");
+    else ref = hb.ref.trim();
+  }
   if (ref && !REF_RE.test(ref)) errors.push("ref must be a Jira key like RS-233, or empty");
 
   if (hb.needs_you !== undefined && typeof hb.needs_you !== "boolean") errors.push("needs_you must be true or false");
@@ -53,10 +57,22 @@ export function validateHeartbeat(input, { agent = DEFAULT_AGENT_NAME } = {}) {
   };
 }
 
+// The token only travels over https (plain http is allowed for a local test server).
+function safeUrl(raw) {
+  try {
+    const u = new URL(raw);
+    if (u.protocol === "https:") return true;
+    return u.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
 // Builds the sender. fetchImpl is injectable for tests.
 export function makeHeartbeat(env = process.env, { fetchImpl = fetch, log = console, timeoutMs = TIMEOUT_MS } = {}) {
   const url = env.AGENT_STATUS_URL || DEFAULT_STATUS_URL;
   const agent = (env.AGENT_NAME || "").trim() || DEFAULT_AGENT_NAME;
+  const urlOk = safeUrl(url);
 
   async function postOnce(body, token) {
     try {
@@ -84,10 +100,14 @@ export function makeHeartbeat(env = process.env, { fetchImpl = fetch, log = cons
       if (!token) {
         return { ok: false, error: "AGENT_STATUS_TOKEN is not set on the server. Nothing was sent." };
       }
+      if (!urlOk) {
+        return { ok: false, error: "AGENT_STATUS_URL must be an https address. Nothing was sent." };
+      }
       const checked = validateHeartbeat(input, { agent });
-      if (!checked.ok) return { ok: false, error: "invalid heartbeat", details: checked.errors };
-      if (JSON.stringify(checked.body).includes(token)) {
-        return { ok: false, error: "heartbeat text must not contain the token. Nothing was sent." };
+      if (!checked.ok) return { ok: false, input_error: true, error: "invalid heartbeat", details: checked.errors };
+      // Compare the raw text, before any escaping, with the token.
+      if ([checked.body.task, checked.body.ref, checked.body.agent].some((v) => v.includes(token))) {
+        return { ok: false, input_error: true, error: "heartbeat text must not contain the token. Nothing was sent." };
       }
 
       let attempt = await postOnce(checked.body, token);

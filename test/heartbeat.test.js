@@ -90,13 +90,40 @@ test("agent name and URL come from env", async () => {
   assert.equal(JSON.parse(f.calls[0].init.body).agent, "Duet 2");
 });
 
-test("refuses a heartbeat whose text holds the token", async () => {
+test("refuses a heartbeat whose text holds the token, even one with quotes", async () => {
+  for (const token of [TOKEN, 'tok"en\\x']) {
+    const f = fakeFetch([200]);
+    const hb = makeHeartbeat({ AGENT_STATUS_TOKEN: token }, { fetchImpl: f.fn, log: quiet });
+    const r = await hb.send({ ...good, task: `token is ${token}` });
+    assert.equal(r.ok, false);
+    assert.equal(r.input_error, true);
+    assert.equal(f.calls.length, 0);
+    assert.ok(!JSON.stringify(r).includes(JSON.stringify(token).slice(1, -1)));
+  }
+});
+
+test("never sends the token over plain http to another host", async () => {
+  for (const [url, sent] of [
+    ["http://example.test/hook", false],
+    ["not a url", false],
+    ["http://127.0.0.1:4999/hook", true],
+    ["https://example.test/hook", true],
+  ]) {
+    const f = fakeFetch([200]);
+    const hb = makeHeartbeat({ AGENT_STATUS_TOKEN: TOKEN, AGENT_STATUS_URL: url }, { fetchImpl: f.fn, log: quiet });
+    const r = await hb.send(good);
+    assert.equal(r.ok, sent, url);
+    assert.equal(f.calls.length, sent ? 1 : 0, url);
+  }
+});
+
+test("a non-string ref is a validation error, not a crash", async () => {
   const f = fakeFetch([200]);
   const hb = makeHeartbeat({ AGENT_STATUS_TOKEN: TOKEN }, { fetchImpl: f.fn, log: quiet });
-  const r = await hb.send({ ...good, task: `token is ${TOKEN}` });
+  const r = await hb.send({ ...good, ref: { toString: null } });
   assert.equal(r.ok, false);
+  assert.equal(r.input_error, true);
   assert.equal(f.calls.length, 0);
-  assert.ok(!JSON.stringify(r).includes(TOKEN));
 });
 
 test("validates status, domain, task, ref and needs_you", () => {

@@ -312,7 +312,7 @@ for (const path of ["/mcp/:secret", "/mcp"]) {
 for (const path of ["/heartbeat/:secret", "/heartbeat"]) {
   app.post(path, auth, async (req, res) => {
     const result = await heartbeat.send(req.body);
-    const code = result.ok ? 200 : result.details ? 400 : result.http_status ? 502 : 503;
+    const code = result.ok ? 200 : result.input_error ? 400 : result.http_status ? 502 : 503;
     res.status(code).json(result);
   });
 }
