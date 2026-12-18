@@ -9,7 +9,8 @@
 //   with the channel name and "slack-thread".
 // - Each issue body carries a hidden marker with the channel and thread_ts, so
 //   the thread -> issue map is rebuilt from GitHub itself on restart.
-// - DMs and top-level messages with no thread stay on the inbox PR.
+// - 1:1 DMs and top-level messages with no thread stay on the inbox PR.
+//   Group DM (mpim) threads get issues like channel threads.
 // - A short pointer to the issue is also posted on the inbox PR (unless
 //   INBOX_PR_POINTERS=off), since PR activity is what wakes Claude.
 // - If the token can't open or comment on issues (it needs Issues: read and
@@ -184,8 +185,8 @@ export function makeIssueRouter({
 
   // The thread a message belongs to, or null if it goes to the inbox PR.
   function threadOf(event) {
-    if (!/^[CG][A-Z0-9]+$/.test(event?.channel || "") || event.channel_type === "im" || event.channel_type === "mpim")
-      return null;
+    // Channels and group DMs (mpim) get issues; 1:1 DMs stay on the inbox PR.
+    if (!/^[CG][A-Z0-9]+$/.test(event?.channel || "") || event.channel_type === "im") return null;
     if (event.thread_ts && event.thread_ts !== event.ts) return event.thread_ts;
     if (threads?.has(event.channel, event.ts)) return event.ts; // a root Duet follows
     return null;

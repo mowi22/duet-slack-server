@@ -7,13 +7,14 @@
 // with no activity it is forgotten.
 //
 // Durable across restarts and redeploys: on startup rebuildFromSlack() scans
-// the last ttlDays of the channels Duet is in and re-marks those threads, so
+// the last ttlDays of the channels and group DMs Duet is in and re-marks those threads, so
 // Slack itself is the record. If THREADS_FILE (or a Railway volume) is set,
 // the list is also saved to disk for a faster start.
 
 import { readFileSync, writeFileSync, mkdirSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { JIRA_KEY_RE } from "./issues.js";
+import { listMemberConversations } from "./channels.js";
 
 const DAY = 86400;
 
@@ -146,19 +147,8 @@ export async function rebuildFromSlack({
     const isDuet = (m) => m.user === duet || (duetBot && m.bot_id === duetBot);
     const oldest = (now() - ttlDays * DAY).toFixed(6);
 
-    const chans = [];
-    let cursor;
-    for (let i = 0; i < 10; i++) {
-      const d = await slack("users.conversations", {
-        types: "public_channel,private_channel",
-        exclude_archived: true,
-        limit: 200,
-        cursor,
-      });
-      chans.push(...(d.channels || []).map((c) => c.id));
-      cursor = d.response_metadata?.next_cursor;
-      if (!cursor) break;
-    }
+    // Channels and group DMs (mpim) Duet is in; channels only without mpim:read.
+    const chans = (await listMemberConversations(slack)).map((c) => c.id);
 
     const mark = (channel, threadTs, last) => {
       if (tracker.follow(channel, threadTs, last)) found++;
