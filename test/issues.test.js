@@ -230,3 +230,12 @@ test("rebuildFromSlack: also re-follows threads whose root names a Jira key", as
   assert.equal(tracker.has(CH, ROOT), true);
   assert.equal(tracker.has(CH, "1796222000.1"), false);
 });
+
+test("threadOf: group DM threads get issues, 1:1 DMs don't", async () => {
+  const { makeIssueRouter } = await import("../issues.js");
+  const router = makeIssueRouter({ gh: async () => [], log: { log() {}, error() {} } });
+  assert.equal(router.threadOf({ channel: "C0GROUPDM1", channel_type: "mpim", ts: "2.0", thread_ts: "1.0" }), "1.0");
+  assert.equal(router.threadOf({ channel: "G0OLDGROUP", channel_type: "mpim", ts: "2.0", thread_ts: "1.0" }), "1.0");
+  assert.equal(router.threadOf({ channel: "D0OTHER", channel_type: "im", ts: "2.0", thread_ts: "1.0" }), null);
+  assert.equal(router.threadOf({ channel: "C0CHAN", channel_type: "im", ts: "2.0", thread_ts: "1.0" }), null);
+});

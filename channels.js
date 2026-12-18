@@ -2,7 +2,8 @@
 // tested with a fake Slack client.
 //
 // Rules, enforced here in code:
-// - Only channels Duet is a member of (public or private), never DMs here.
+// - Only channels Duet is a member of (public or private) and group DMs (mpim)
+//   that include Duet. Never 1:1 DMs here (the Duet DM has its own tools).
 // - Triggers: any message Montique writes, unless it @mentions someone else
 //   (not Duet) and has no @here: that one is addressed to someone else.
 //   kind is "mention" (@Duet), "here" (@here) or "general" (everything else).
@@ -47,6 +48,40 @@ export function messageKind(text, duet = DUET_USER_FALLBACK) {
   return "general";
 }
 
+// Conversation types the channel tools cover. Group DMs need the mpim:read scope
+// (and mpim:history to read them); without it the tools keep working on channels.
+export const MEMBER_TYPES = "public_channel,private_channel,mpim";
+export const CHANNEL_TYPES = "public_channel,private_channel";
+const isScopeError = (err) => /missing_scope|not_allowed_token_type|needs scope/.test(String(err?.message || err));
+
+// Every conversation Duet is a member of: channels, plus group DMs when the
+// app has mpim:read. Returns [{ id, name, is_mpim }]. Throws only if even
+// channels can't be listed.
+export async function listMemberConversations(slack, { maxPages = 10, onScopeFallback } = {}) {
+  const list = async (types) => {
+    const out = [];
+    let cursor;
+    for (let i = 0; i < maxPages; i++) {
+      const d = await slack("users.conversations", { types, exclude_archived: true, limit: 200, cursor });
+      out.push(...(d.channels || []));
+      cursor = d.response_metadata?.next_cursor;
+      if (!cursor) break;
+    }
+    return out;
+  };
+  try {
+    return await list(MEMBER_TYPES);
+  } catch (err) {
+    if (!isScopeError(err)) throw err;
+    onScopeFallback?.(err);
+    return list(CHANNEL_TYPES);
+  }
+}
+
+// A readable name for a conversation: #name for a channel, "group DM" plus its
+// slug for an mpim (Slack names them mpdm-a--b--c-1).
+export const conversationName = (c) => (c?.is_mpim ? `group DM ${c.name || c.id}` : c?.name || c?.id);
+
 const iso = (ts) => new Date(Number(ts) * 1000).toISOString();
 
 export function makeChannelTools(slack, { owner = OWNER, now = () => Date.now() / 1000 } = {}) {
@@ -75,22 +110,29 @@ export function makeChannelTools(slack, { owner = OWNER, now = () => Date.now() 
     return out;
   }
 
+  let groupDmsOff; // why group DMs aren't covered (missing scope), if they aren't
   async function memberChannels() {
-    const chans = await pageAll(
-      "users.conversations",
-      { types: "public_channel,private_channel", exclude_archived: true, limit: 200 },
-      "channels",
-      10
-    );
-    return new Map(chans.map((c) => [c.id, c.name]));
+    groupDmsOff = undefined;
+    const chans = await listMemberConversations(slack, {
+      onScopeFallback: () => (groupDmsOff = "the Duet app needs the mpim:read scope to see group DMs"),
+    });
+    return new Map(chans.map((c) => [c.id, conversationName(c)]));
   }
+
+  const notMember = (channel) =>
+    new Error(
+      `Duet isn't a member of ${channel}. Invite it with /invite @Duet, or for a group DM, start one that includes Duet.` +
+        (groupDmsOff ? ` (Group DMs aren't covered yet: ${groupDmsOff}.)` : "")
+    );
 
   async function assertMember(channel) {
     if (!/^[CG][A-Z0-9]+$/.test(channel || "")) {
-      throw new Error("channel must be a channel id (C... or G...). Use read_dm / post_reply for the Duet DM.");
+      throw new Error(
+        "channel must be a channel or group DM id (C... or G...). Use read_dm / post_reply for the Duet DM."
+      );
     }
     const chans = await memberChannels();
-    if (!chans.has(channel)) throw new Error(`Duet isn't a member of ${channel}. Invite it with /invite @Duet.`);
+    if (!chans.has(channel)) throw notMember(channel);
     return chans.get(channel);
   }
 
@@ -135,16 +177,26 @@ export function makeChannelTools(slack, { owner = OWNER, now = () => Date.now() 
 
     let chans = await memberChannels();
     if (channel) {
-      if (!chans.has(channel)) throw new Error(`Duet isn't a member of ${channel}. Invite it with /invite @Duet.`);
+      if (!chans.has(channel)) throw notMember(channel);
       chans = new Map([[channel, chans.get(channel)]]);
     }
 
     const hits = [];
     const seen = new Set();
     let threadsSkipped = 0;
+    const unreadable = [];
 
     for (const [cid, cname] of chans) {
-      const top = await pageAll("conversations.history", { channel: cid, oldest: scanFrom, limit: 200 }, "messages");
+      let top;
+      try {
+        top = await pageAll("conversations.history", { channel: cid, oldest: scanFrom, limit: 200 }, "messages");
+      } catch (err) {
+        // One conversation Duet can't read (a group DM without mpim:history, say)
+        // must not hide the rest.
+        if (channel) throw err;
+        unreadable.push({ channel: cid, name: cname, error: String(err.message).slice(0, 160) });
+        continue;
+      }
       const threadReplies = new Map();
       const toOpen = top
         .filter((m) => m.reply_count > 0 && Number(m.latest_reply) > oldest)
@@ -191,6 +243,8 @@ export function makeChannelTools(slack, { owner = OWNER, now = () => Date.now() 
       checked_at: t.toFixed(6),
       channels: [...chans.values()],
       threads_skipped: threadsSkipped || undefined,
+      unreadable: unreadable.length ? unreadable : undefined,
+      group_dms: groupDmsOff ? `off: ${groupDmsOff}` : undefined,
       count: hits.length,
       mentions: hits,
     };

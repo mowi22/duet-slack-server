@@ -179,3 +179,62 @@ test("messageKind", () => {
   assert.equal(messageKind("<@W0ENTUSER|pat> ping"), undefined);
   assert.equal(messageKind("<!subteam^S123|@baristas> ping"), undefined);
 });
+
+// ---------- Group DMs ----------
+
+const gdm = "C0GROUPDM1";
+const gTop = { ts: "1795598500.000600", user: M, text: "Dot and Duet, where are we on RS-230?" };
+
+test("find_mentions, read_thread and post_thread_reply cover group DMs that include Duet", async () => {
+  const { slack, posts } = fakeSlack({
+    channels: [{ id: coffee, name: "coffee" }, { id: gdm, name: "mpdm-montique--dot--duet-1", is_mpim: true }],
+    history: { [coffee]: [topPlain], [gdm]: [gTop] },
+    replies: { [gTop.ts]: [gTop] },
+  });
+  const tools = makeChannelTools(slack, { now: () => NOW });
+  const out = await tools.findMentions({ since: "1795580000" });
+  assert.deepEqual(out.mentions.map((m) => [m.channel, m.kind]), [[coffee, "general"], [gdm, "general"]]);
+  assert.equal(out.mentions[1].channel_name, "group DM mpdm-montique--dot--duet-1");
+  const th = await tools.readThread({ channel: gdm, thread_ts: gTop.ts });
+  assert.equal(th.messages.length, 1);
+  const r = await tools.postThreadReply({ channel: gdm, thread_ts: gTop.ts, text: "on it" });
+  assert.equal(r.ok, true);
+  assert.deepEqual([posts[0].channel, posts[0].thread_ts, posts[0].reply_broadcast], [gdm, gTop.ts, false]);
+});
+
+test("without mpim:read the tools fall back to channels and say why", async () => {
+  const types = [];
+  const base = fakeSlack({ channels: [{ id: coffee, name: "coffee" }], history: { [coffee]: [topPlain] }, replies: {} });
+  const slack = async (method, p) => {
+    if (method === "users.conversations") {
+      types.push(p.types);
+      if (p.types.includes("mpim")) throw new Error("Slack users.conversations failed: missing_scope (needs scope: mpim:read)");
+    }
+    return base.slack(method, p);
+  };
+  const tools = makeChannelTools(slack, { now: () => NOW });
+  const out = await tools.findMentions({ since: "1795580000" });
+  assert.equal(out.count, 1);
+  assert.match(out.group_dms, /mpim:read/);
+  assert.deepEqual(types, ["public_channel,private_channel,mpim", "public_channel,private_channel"]);
+  await assert.rejects(tools.readThread({ channel: gdm, thread_ts: gTop.ts }), /Group DMs aren't covered yet/);
+});
+
+test("a group DM Duet can't read doesn't hide the channels", async () => {
+  const base = fakeSlack({
+    channels: [{ id: gdm, name: "mpdm-x", is_mpim: true }, { id: coffee, name: "coffee" }],
+    history: { [coffee]: [topPlain] },
+    replies: {},
+  });
+  const slack = async (method, p) => {
+    if (method === "conversations.history" && p.channel === gdm)
+      throw new Error("Slack conversations.history failed: missing_scope (needs scope: mpim:history)");
+    return base.slack(method, p);
+  };
+  const tools = makeChannelTools(slack, { now: () => NOW });
+  const out = await tools.findMentions({ since: "1795580000" });
+  assert.equal(out.count, 1);
+  assert.equal(out.unreadable[0].channel, gdm);
+  assert.match(out.unreadable[0].error, /mpim:history/);
+  await assert.rejects(tools.findMentions({ since: "1795580000", channel: gdm }), /mpim:history/);
+});

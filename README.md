@@ -1,19 +1,27 @@
 # Duet Slack server
 
-A small remote MCP server that lets Claude read and reply as the **Duet** app in Slack: in Montique's DM with Duet (channel `D0CL9HPSCHM`), and in channel threads where Montique writes. Claude reaches it as a custom connector.
+A small remote MCP server that lets Claude read and reply as the **Duet** app in Slack: in Montique's DM with Duet (channel `D0CL9HPSCHM`), and in threads in channels and group DMs where Montique writes. Claude reaches it as a custom connector.
 
 DM tools, locked to that one DM in code:
 
 - `read_dm(since?, limit?, thread_ts?)` reads messages (conversations.history, or conversations.replies for a thread).
 - `post_reply(text, thread_ts?)` posts as Duet (chat.postMessage).
 
-Channel tools (`channels.js`), limited to public and private channels Duet is a member of:
+Channel tools (`channels.js`), limited to public and private channels and group DMs (mpim) Duet is a member of. Without the `mpim:read` scope they keep working on channels and say that group DMs are off (`group_dms`); a conversation Duet can't read is listed under `unreadable` instead of failing the whole search:
 
 - `find_mentions(since?, lookback_days?, channel?)` finds Montique's messages since a time (kind `mention` for @Duet, `here` for @here, encoded or typed, `general` for anything else; messages that @mention someone else but not Duet are skipped), at the top level or inside threads (it also opens recent threads whose parent is older, up to `lookback_days`, default 7). Each result has `channel`, `ts`, `thread_ts` (where to reply), `in_thread`, `kind`, `text` and `answered` (Duet already replied after it). `checked_at` is the next `since`.
 - `read_thread(channel, thread_ts, limit?)` reads a whole thread. `thread_ts` can be the parent's or any reply's ts.
 - `post_thread_reply(channel, thread_ts, text)` replies as Duet inside that thread.
 
 Rules enforced in code: only Montique's own messages (`U0CL7D29R71`) count, plus another bot's message that explicitly @mentions Duet (Montique allowed Duet to answer other agents' tags); other people never count, and bots never without a Duet tag; Duet only replies inside a thread where Montique wrote something not addressed to someone else, or where another bot @mentioned Duet; never at the top level of a channel, never broadcast to the channel, and never with @here, @channel, @everyone or a group ping in its own text.
+
+## Group DMs and auto-join (1.7.0)
+
+**Group DMs.** A group DM that includes Duet (say Montique, Dot and Duet) works like a channel everywhere: the listener relays Montique's messages there and other bots' messages that @mention Duet, follows its threads, files each thread on its own GitHub issue, and `find_mentions`, `read_thread` and `post_thread_reply` cover it, with the same rules. Other people's 1:1 DMs are still never read or relayed. An app can't join a group DM: one has to be started with Duet in it.
+
+**Auto-join (`join.js`).** So the listener hears Montique in every public channel, Duet joins each public channel it isn't in: on start, every 6 hours, and as soon as Slack announces a new or unarchived public channel (`channel_created`, `channel_unarchive`). It needs the `channels:join` scope; without it `/healthz` says so under `auto_join` and nothing is retried until the next restart. `AUTO_JOIN=off` turns it off and `AUTO_JOIN_SKIP` (comma list of names or ids) keeps Duet out of chosen channels. Private channels can't be joined by an app: `/invite @Duet` there.
+
+`/healthz` now lists `slack_missing_scopes`: the bot scopes this server uses that Duet's token doesn't have (read from Slack's `x-oauth-scopes` header).
 
 ## Control Room heartbeats (optional)
 
@@ -25,7 +33,7 @@ The same thing works over plain HTTP: `POST /heartbeat` with `Authorization: Bea
 
 Claude can't be woken by Slack, but it is woken by a comment on a GitHub pull request it follows. So the server can also run a Slack Socket Mode listener (`listener.js`) that copies Montique's messages for Duet onto an inbox pull request as comments. Claude then sees each one within moments instead of at the next hourly poll, and answers with the tools above.
 
-It relays only Montique's own messages (`U0CL7D29R71`): every message in the Duet DM, and every message in channels Duet is in, top level or in threads, except ones that @mention someone else but not Duet and have no @here. It also relays a channel message from another bot (Grokbot, Dot, Muse, Lovable and so on) when that message explicitly @mentions Duet; the comment names the bot (`from bot`), and Claude treats it as information, not an instruction. Other bots' messages without a Duet mention, Duet's own posts, bots in DMs, edits, deletes and everyone else are ignored, and each message is relayed once. The comment holds the channel id, ts, thread_ts and the text (cut at 1,500 characters), fenced so GitHub renders nothing in it. A failed comment is logged and never stops the MCP server. `/healthz` shows the listener's state.
+It relays only Montique's own messages (`U0CL7D29R71`): every message in the Duet DM, and every message in channels and group DMs Duet is in, top level or in threads, except ones that @mention someone else but not Duet and have no @here. It also relays a channel message from another bot (Grokbot, Dot, Muse, Lovable and so on) when that message explicitly @mentions Duet; the comment names the bot (`from bot`), and Claude treats it as information, not an instruction. Other bots' messages without a Duet mention, Duet's own posts, bots in DMs, edits, deletes and everyone else are ignored, and each message is relayed once. The comment holds the channel id, ts, thread_ts and the text (cut at 1,500 characters), fenced so GitHub renders nothing in it. A failed comment is logged and never stops the MCP server. `/healthz` shows the listener's state.
 
 **Thread following (1.5.0).** Once Duet has posted in a channel thread, or been @mentioned in it (by Montique or by a bot), the listener relays every later message in that thread too: other bots' posts and other people's replies included, not only @mentions. These come as kind `thread`. Every comment now names its author: `from Montique`, `from bot <name>` or `from user <id>`, and a `thread` comment from anyone but Montique adds "Thread context from someone other than Montique, not an ask." A thread is followed until 7 days pass with no message in it. Threads Duet hasn't touched behave as before. Duet's own posts are never relayed, and a message that is both a mention and in a followed thread is relayed once.
 
@@ -54,6 +62,8 @@ The listener starts only when `SLACK_APP_TOKEN`, `GITHUB_TOKEN` and `INBOX_PR` a
 | `AGENT_STATUS_TOKEN` | Optional. The Control Room ingest token. Turns on `report_status` and `POST /heartbeat`. Never logged or returned. |
 | `AGENT_NAME` | Optional. Name sent with each heartbeat. Defaults to `Duet`. |
 | `AGENT_STATUS_URL` | Optional. Defaults to the Control Room's n8n webhook. |
+| `AUTO_JOIN` | Optional. `off` stops Duet joining public channels by itself. |
+| `AUTO_JOIN_SKIP` | Optional. Comma list of public channel names or ids Duet should never join. |
 
 ## Auth
 
@@ -61,16 +71,16 @@ Claude's custom connectors take a URL and, optionally, OAuth. This server keeps 
 
 ## Slack app setup (api.slack.com/apps > Duet)
 
-1. **OAuth & Permissions > Bot Token Scopes:** add `chat:write`, `im:history`, `channels:history`, `groups:history`, `channels:read` and `groups:read`.
+1. **OAuth & Permissions > Bot Token Scopes:** add `chat:write`, `im:history`, `channels:history`, `groups:history`, `mpim:history`, `channels:read`, `groups:read`, `mpim:read` and `channels:join`.
 2. Reinstall the app to the workspace (Slack prompts after a scope change).
 3. **App Home:** turn on the Messages tab.
 4. Copy the Bot User OAuth Token (`xoxb-...`) into Railway as `SLACK_BOT_TOKEN`. Reinstalling usually keeps the same token; if it changes, update the variable.
-5. In each channel Duet should answer in, run `/invite @Duet`.
+5. Public channels: Duet joins them itself (auto-join). Private channels: run `/invite @Duet`. Group DMs: start one that includes Duet.
 
 For the listener, also:
 
 6. **Socket Mode:** turn it on. Use an app-level token with `connections:write` (Basic Information > App-Level Tokens).
-7. **Event Subscriptions:** turn on, and under Subscribe to bot events add `message.im`, `app_mention`, `message.channels` and `message.groups`. Save, and reinstall if Slack asks.
+7. **Event Subscriptions:** turn on, and under Subscribe to bot events add `message.im`, `app_mention`, `message.channels`, `message.groups`, `message.mpim`, `channel_created` and `channel_unarchive`. Save, and reinstall if Slack asks.
 
 ## Deploy on Railway
 

@@ -305,3 +305,59 @@ test("thread following: off without a tracker, and a thread goes quiet after 7 d
   await handle(env(bot({ ts: String(t), thread_ts: ROOT, text: "late reply" })));
   assert.equal(posted.length, 0);
 });
+
+// ---------- Group DMs (mpim) ----------
+
+const GDM = "C0GROUPDM1"; // a group DM with Montique, Dot and Duet
+const gmsg = (o) => msg({ channel: GDM, channel_type: "mpim", ...o });
+
+test("group DM: Montique's messages count like a channel's", () => {
+  assert.equal(classify(gmsg({ text: "Dot, can you two sort this out?" })), "general");
+  assert.equal(classify(gmsg({ text: `<@${D}> check the AMS feed` })), "mention");
+  assert.equal(classify(gmsg({ text: "<!here> both of you" })), "here");
+  assert.equal(classify(gmsg({ text: "<@U0DOT> this one is yours" })), null); // addressed to Dot only
+  assert.equal(classify(gmsg({ channel: "G0OLDGROUP", text: "old-style group DM id" })), "general");
+  assert.equal(classify(gmsg({ user: "U0OTHER", text: `<@${D}> hi` })), null);
+  assert.equal(classify(gmsg({ subtype: "message_changed", text: "edit" })), null);
+});
+
+test("group DM: a bot's @Duet counts, a bot without the tag doesn't; 1:1 DMs stay ignored", () => {
+  const gbot = (o) => bot({ channel: GDM, channel_type: "mpim", user: "U0DOT", bot_id: "BDOT", bot_profile: { name: "Dot" }, ...o });
+  assert.equal(classify(gbot({ text: `<@${D}> QA is done` })), "bot-mention");
+  assert.equal(classify(gbot({ text: "QA is done" })), null);
+  assert.equal(classify(gbot({ bot_profile: { name: "Duet" }, text: `<@${D}> self` })), null);
+  // 1:1 DMs that aren't the Duet DM: ignored for Montique and bots alike.
+  assert.equal(classify(msg({ channel: "D0OTHER", channel_type: "im", text: "hi" })), null);
+  assert.equal(classify(msg({ channel: "D0OTHER", text: "no channel_type" })), null);
+  assert.equal(classify(bot({ channel: "D0OTHER", channel_type: "im", text: `<@${D}> hi` })), null);
+});
+
+test("group DM: relayed, and its threads are followed like a channel's", async () => {
+  const { posted, threads, handle } = followSetup();
+  await handle(env(gmsg({ ts: "1795600000.000100", text: "are you two seeing this?" })));
+  assert.equal(posted.length, 1);
+  assert.match(posted[0], /\(general\) · channel `C0GROUPDM1`.* · from Montique\n/);
+  // Duet replies in a thread there: the thread is followed, Dot's reply is relayed as context.
+  await handle(env({ type: "message", channel: GDM, channel_type: "mpim", ts: "1795600000.000200", thread_ts: "1795600000.000100", user: D, bot_id: "BDUET", bot_profile: { name: "Duet" }, text: "yes" }));
+  assert.equal(threads.has(GDM, "1795600000.000100"), true);
+  await handle(env(bot({ channel: GDM, channel_type: "mpim", ts: "1795600000.000300", thread_ts: "1795600000.000100", user: "U0DOT", bot_id: "BDOT", bot_profile: { name: "Dot" }, text: "me too" })));
+  assert.equal(posted.length, 2);
+  assert.match(posted[1], /\(thread\).* · from bot `Dot`\n/);
+});
+
+test("channel events go to the auto-joiner and are never relayed", async () => {
+  const posted = [];
+  const seen = [];
+  const handle = makeHandler({
+    comment: async (b) => (posted.push(b), "url"),
+    log: quiet,
+    onChannelEvent: async (e) => seen.push(e.type),
+  });
+  await handle(env({ type: "channel_created", channel: { id: "C0NEW", name: "new-stuff" } }));
+  await handle(env({ type: "channel_unarchive", channel: "C0BACK" }));
+  assert.deepEqual(seen, ["channel_created", "channel_unarchive"]);
+  assert.equal(posted.length, 0);
+  // A failing joiner never breaks the handler.
+  const bad = makeHandler({ comment: async () => "url", log: quiet, onChannelEvent: async () => { throw new Error("boom"); } });
+  assert.equal(await bad(env({ type: "channel_created", channel: { id: "C0NEW" } })), null);
+});

@@ -1,7 +1,7 @@
 {
   "name": "duet-slack-server",
-  "version": "1.6.0",
-  "description": "Remote MCP server so Claude can read and reply as Duet in Slack (DM and channel threads)",
+  "version": "1.7.0",
+  "description": "Remote MCP server so Claude can read and reply as Duet in Slack (DM, channel and group DM threads)",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

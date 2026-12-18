@@ -9,14 +9,15 @@
 //
 // What gets relayed (everything else is ignored):
 // - a message Montique (U0CL7D29R71) writes in the Duet DM (D0CL9HPSCHM), or
-// - any message Montique writes in a channel Duet is in (top level or in a thread),
-//   unless it @mentions someone else but not Duet and has no @here, or
-// - a channel message from another bot (Grokbot, Dot, Muse, Lovable...) that
-//   explicitly @mentions Duet, labelled with the bot's name, or
+// - any message Montique writes in a channel or group DM (mpim) Duet is in (top
+//   level or in a thread), unless it @mentions someone else but not Duet and has no @here, or
+// - a channel or group DM message from another bot (Grokbot, Dot, Muse, Lovable...)
+//   that explicitly @mentions Duet, labelled with the bot's name, or
 // - any later message, from anyone (bots and other people included), in a
 //   channel thread Duet has posted in or been @mentioned in ("thread"). Those
 //   threads are followed for 7 days after their last activity (see threads.js).
-// Duet's own posts, edits, deletes, bots in DMs, and messages outside followed
+// Group DMs follow every channel rule here, threads included.
+// Duet's own posts, edits, deletes, other 1:1 DMs, bots in 1:1 DMs, and messages outside followed
 // threads from bots without a Duet mention or from other people are never relayed.
 // Each relay names who wrote it: Montique, a bot (by name) or another person.
 // - a top-level channel message, from anyone, that @mentions Duet or names a
@@ -55,13 +56,15 @@ export function classify(event, { owner = OWNER, duet = DUET_USER_FALLBACK, dm =
     // explicit <@Duet> in a channel, never Duet's own posts, so bots can't loop.
     if (!BOT_SUBTYPES.has(event.subtype)) return null;
     if (event.user === duet || /^duet$/i.test(botName(event))) return null;
-    if (event.channel === dm || event.channel_type === "im" || event.channel_type === "mpim") return null;
+    // Group DMs (mpim) that include Duet count like channels; 1:1 DMs never do.
+    if (event.channel === dm || event.channel_type === "im" || /^D/.test(event.channel)) return null;
     return new RegExp(`<@${duet}(\\|[^>]*)?>`).test(text) ? "bot-mention" : null;
   }
   if (!RELAY_SUBTYPES.has(event.subtype)) return null; // edits, deletes, joins...
   if (event.user !== owner) return null;
   if (event.channel === dm) return "dm";
-  if (event.channel_type === "im" || event.channel_type === "mpim") return null; // other DMs
+  if (event.channel_type === "im" || /^D/.test(event.channel)) return null; // other 1:1 DMs
+  // Channels and group DMs (mpim) Duet is in: same rules.
   return messageKind(text, duet) || null;
 }
 
@@ -70,11 +73,11 @@ export function isDuetPost(event, duet = DUET_USER_FALLBACK) {
   return !!event && (event.user === duet || (!!botName(event) && /^duet$/i.test(botName(event))));
 }
 
+// A channel or a group DM (mpim) that includes Duet; never a 1:1 DM.
 const isChannelEvent = (event, dm = DUET_DM) =>
   !!event?.channel &&
   event.channel !== dm &&
   event.channel_type !== "im" &&
-  event.channel_type !== "mpim" &&
   /^[CG]/.test(event.channel);
 
 // The thread a channel message belongs to: its thread_ts, or its own ts at top level.
@@ -173,6 +176,9 @@ export function makeInbox({
   };
 }
 
+// Slack events that announce a public channel Duet may need to join.
+export const CHANNEL_EVENTS = new Set(["channel_created", "channel_unarchive"]);
+
 // Mentions of Duet start following the thread they're in.
 const FOLLOW_KINDS = new Set(["mention", "bot-mention"]);
 
@@ -192,6 +198,7 @@ export function makeHandler({
   threads,
   router,
   pointers = true,
+  onChannelEvent,
 }) {
   const duet = filter.duet || DUET_USER_FALLBACK;
   const dm = filter.dm || DUET_DM;
@@ -203,6 +210,15 @@ export function makeHandler({
     }
     if (type !== "events_api") return null;
     const event = body?.event;
+    // A new or unarchived public channel: let the auto-joiner join it.
+    if (onChannelEvent && CHANNEL_EVENTS.has(event?.type)) {
+      try {
+        await onChannelEvent(event);
+      } catch (err) {
+        log.error(`Handling ${event.type} failed:`, err.message);
+      }
+      return null;
+    }
     if (!event || (event.type !== "message" && event.type !== "app_mention") || !event.channel || !event.ts)
       return null;
     const inChannel = isChannelEvent(event, dm);
@@ -265,7 +281,7 @@ export const listenerState = { status: "off" };
 // Starts Socket Mode if configured. Never throws.
 // slack: the Web API helper from server.js, used to rebuild followed threads
 // from Slack history on startup. threads: a shared tracker (one is made if absent).
-export async function startListener(env = process.env, log = console, { slack, threads } = {}) {
+export async function startListener(env = process.env, log = console, { slack, threads, joiner } = {}) {
   const appToken = env.SLACK_APP_TOKEN || "";
   const ghToken = env.GITHUB_TOKEN || "";
   const repo = env.INBOX_REPO || "mowi22/duet-slack-server";
@@ -304,6 +320,7 @@ export async function startListener(env = process.env, log = console, { slack, t
       threads: tracker,
       router,
       pointers: env.INBOX_PR_POINTERS !== "off",
+      onChannelEvent: joiner ? (event) => joiner.onChannelEvent(event) : undefined,
     });
     client.on("slack_event", (args) => {
       handle(args).catch((err) => log.error("Slack event handler failed:", err.message));
