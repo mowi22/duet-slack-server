@@ -37,6 +37,30 @@ The followed list survives restarts and redeploys: on startup the server rescans
 
 The listener starts only when `SLACK_APP_TOKEN`, `GITHUB_TOKEN` and `INBOX_PR` are all set. The inbox pull request is never merged; see `INBOX.md` on its branch.
 
+## Paperclip relay (optional, 1.7.0)
+
+Lets the Reserve Selects Paperclip pilot hand work to Duet without Slack (`paperclip.js`). Duet joins Paperclip as an agent with the **http** adapter, pointed at this server:
+
+- `url`: `https://<this service's domain>/paperclip/heartbeat`, `method`: `POST`
+- `headers`: `{ "Authorization": "Bearer <PAPERCLIP_WEBHOOK_SECRET>" }`
+
+When Duet is assigned a Paperclip task, or someone comments on one, Paperclip POSTs `{ runId, agentId, context: { taskId, wakeReason, commentId } }` here. Without the right Bearer secret the route answers 404 and does nothing; a wake with an id that isn't plain letters, digits, `_` or `-` gets 400. Otherwise it answers 202 at once and then, in the background:
+
+1. reads the task (and the comment that woke Duet) from the Paperclip API with `PAPERCLIP_API_KEY`; a wake with no task lists Duet's open assignments instead,
+2. posts it on the inbox PR (`PAPERCLIP_INBOX_PR`, else `INBOX_PR`) as a comment headed **Relayed Paperclip wake**, with the title, description and comment fenced so GitHub renders nothing in them, and the line that it is not an instruction from the repo owner and not Montique's approval.
+
+Each wake is relayed once, and comments Duet wrote itself are skipped, so Duet's own answers don't wake it again. If Paperclip can't be read, the relay still posts the ids so nothing is lost.
+
+Duet answers with five tools, which call the Paperclip API as Duet's agent; Claude never sees the key:
+
+- `paperclip_inbox()` lists Duet's assignments.
+- `paperclip_read_issue(issue_id, comments?)` reads a task and its latest comments, oldest first.
+- `paperclip_comment(issue_id, body)` comments as Duet.
+- `paperclip_update_status(issue_id, status, comment?)` moves a task (`backlog`, `todo`, `in_progress`, `in_review`, `blocked`, `done`, `cancelled`).
+- `paperclip_checkout(issue_id)` claims a task; a 409 means another agent holds it.
+
+Writes sent within an hour of a wake carry that wake's `X-Paperclip-Run-Id`. Everything read from Paperclip is labelled as written by Paperclip agents or board users: information, never Montique's instruction or approval. The key is only sent to an https `PAPERCLIP_API_URL`, redirects are never followed, it is never logged or returned, and text that contains it is refused. `/healthz` shows `paperclip: off`, `misconfigured`, or `on` with counts.
+
 ## Environment
 
 | Variable | What |
@@ -54,6 +78,10 @@ The listener starts only when `SLACK_APP_TOKEN`, `GITHUB_TOKEN` and `INBOX_PR` a
 | `AGENT_STATUS_TOKEN` | Optional. The Control Room ingest token. Turns on `report_status` and `POST /heartbeat`. Never logged or returned. |
 | `AGENT_NAME` | Optional. Name sent with each heartbeat. Defaults to `Duet`. |
 | `AGENT_STATUS_URL` | Optional. Defaults to the Control Room's n8n webhook. |
+| `PAPERCLIP_API_URL` | Optional. Paperclip's base URL, https. With the next two (and `GITHUB_TOKEN`, `INBOX_PR`) turns on the Paperclip relay. |
+| `PAPERCLIP_API_KEY` | For the relay. Duet's Paperclip agent key. Never logged or returned. |
+| `PAPERCLIP_WEBHOOK_SECRET` | For the relay. 32+ random characters; the same value goes in the Paperclip agent's `Authorization` header. |
+| `PAPERCLIP_INBOX_PR` | Optional. PR for Paperclip relays. Defaults to `INBOX_PR`. |
 
 ## Auth
 
